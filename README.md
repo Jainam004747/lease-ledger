@@ -2,17 +2,17 @@
 
 Rent billing and tenant receivables for a property portfolio, written in PostgreSQL.
 
-Most of the logic lives in the database itself: constraints, triggers, PL/pgSQL functions, row-level security, partitioning and a materialized view. The Python part is a thin command line and a test suite. I wanted a project where Postgres does the heavy lifting, because in a finance setting the database is the last line of defence. If a rule only lives in application code, the next script, report tool or person with a SQL client can walk right past it.
+Most of the logic is inside the database itself. It uses constraints, triggers, PL/pgSQL functions, row-level security, partitioning and a materialized view. The Python part is only a small command line and the tests. I wanted Postgres to do the hard work, because in a finance system the database is the last line of defence. If a rule only lives in the application code, the next script, report tool or person with a SQL client can just go around it.
 
 ## What it does
 
-- **Bills rent** every month, prorated by day for leases that start or end mid-month. Billing the same month twice does nothing.
-- **Records payments** and applies them to the oldest open charge first. Anything left over stays as a credit and is used by the next bill.
-- **Handles bounced cheques** with a reversing entry that puts the balance back on the tenant.
-- **Charges late fees** once per month when rent isn't paid within the grace period.
-- **Keeps a double-entry general ledger.** Every charge and payment is a journal entry whose debits equal its credits.
-- **Reports** a trial balance, aged receivables (0-30, 31-60, 61-90, 90+ days), tenant statements and a rent roll.
-- **Reconciles** the tenant sub-ledger to the general ledger, lease by lease.
+- It bills rent every month. If a lease starts or ends in the middle of a month, the rent is split by days, and billing the same month twice does nothing.
+- It records payments and puts them on the oldest unpaid charge first. Anything left over stays as a credit and the next bill uses it.
+- A bounced cheque is handled with a reversing entry, which puts the balance back on the tenant.
+- It charges a late fee once a month when rent is not paid within the grace period.
+- It keeps a double-entry general ledger, so every charge and payment is a journal entry where debits equal credits.
+- It has a trial balance, aged receivables (0-30, 31-60, 61-90 and 90+ days), tenant statements and a rent roll.
+- `reconcile` checks that the tenant sub-ledger matches the general ledger, lease by lease.
 
 ## The PostgreSQL parts
 
@@ -47,7 +47,7 @@ python -m ledger seed
 python -m ledger aging --as-of 2026-10-29
 ```
 
-The connection string defaults to `postgresql://postgres:postgres@localhost:5432/leaseledger`. Set `DATABASE_URL` to use another server.
+The connection string is `postgresql://postgres:postgres@localhost:5432/leaseledger` by default. Set `DATABASE_URL` to use another server.
 
 ```bash
 pytest -q                     # 12 tests, in their own database (leaseledger_test)
@@ -58,7 +58,7 @@ python scripts/perf.py        # query plans on ~3,000 units (builds leaseledger_
 
 ## Output
 
-All of this is real output from `scripts/demo.py`. The seed loads 6 properties and 54 leases, then runs ten months of billing and payments from January to October 2026 through the same functions the CLI uses. Most tenants pay on time, some pay late, a few pay short, and one cheque bounces in September.
+Everything here is real output from `scripts/demo.py`. The seed loads 6 properties and 54 leases, then runs ten months of billing and payments from January to October 2026 through the same functions the CLI uses. Most tenants pay on time, some pay late, a few pay less than the rent, and one cheque bounces in September.
 
 ### Set up
 
@@ -87,7 +87,7 @@ Loading the sample portfolio
 6 properties, 60 units, 54 leases, 601 charges, 538 payments, 2280 ledger lines
 ```
 
-Month-end: the trial balance has to balance, and the aging report has to agree with the A/R account in the general ledger. `reconcile` checks both and exits with code 1 if anything is off, so it can run as a scheduled control.
+At month-end the trial balance has to balance, and the aging report has to match the A/R account in the general ledger. `reconcile` checks both and exits with code 1 if anything is off, so it can run as a scheduled control.
 
 ### Month-end reports
 
@@ -142,7 +142,7 @@ P005          9       7   77.8%             1     16,550.00      36.00  4,170.00
 P006         12      11   91.7%             2     14,770.00      21.88  1,000.00
 ```
 
-L-0004's September cheque bounced. The reversal is a new entry, the original payment stays on the record, and the late fee follows because the rent was no longer paid inside the grace period.
+L-0004's cheque in September bounced. The reversal is a new entry and the original payment stays on the record. The late fee comes after it, because now the rent was not paid inside the grace period.
 
 ### A bounced cheque
 
@@ -163,7 +163,7 @@ $ python -m ledger reverse --payment 429 --on 2026-10-29 --reason "trying again"
 ERROR: payment 429 was already reversed
 ```
 
-A tenant who was three months behind pays it all at once, plus a bit more. The payment clears the oldest charges first and the rest becomes a credit.
+Here a tenant who was three months behind pays everything at once, and a bit more. The payment clears the oldest charges first and the rest becomes a credit.
 
 ### A payment that covers more than what's owed
 
@@ -202,7 +202,7 @@ $ python -m ledger bill --period 2026-11-01
 Billed 0 lease(s) for 2026-11 (already billed)
 ```
 
-Every rule below is enforced by the database, so it holds for the CLI, a script, or someone typing SQL directly.
+The database itself enforces every rule below, so it works the same for the CLI, a script, or someone typing SQL directly.
 
 ### Things the database refuses
 
@@ -226,7 +226,7 @@ leaseledger=# select bill_rent('2026-11-15')
 ERROR:  period must be the first of a month, got 2026-11-15
 ```
 
-`mgr_north` manages P003 and P006. The same queries return only their rows, the general ledger isn't granted at all, and the rent roll isn't granted because row-level security doesn't apply to materialized views.
+`mgr_north` manages P003 and P006. The same queries only return their rows, the general ledger is not granted at all, and the rent roll is not granted because row-level security does not apply to materialized views.
 
 ### Row-level security: what a property manager can see
 
@@ -293,7 +293,7 @@ ERROR: 003_billing.sql was changed after it was applied (recorded e0f9763b30a3, 
 
 ### Two payments at the same moment
 
-`scripts/race.py` sends two payments of 1,000 against one open rent of 1,500 at the same time. The naive version reads the open balance and then writes, with nothing stopping the other session from reading the same number in between.
+`scripts/race.py` sends two payments of 1,000 at the same time against one open rent of 1,500. The naive version reads the open balance and then writes, and nothing stops the other session from reading the same number in between.
 
 ```text
 Rent of 1,500.00 is open. Two payments of 1,000.00 arrive at the same time.
@@ -311,11 +311,11 @@ Rent of 1,500.00 is open. Two payments of 1,000.00 arrive at the same time.
   result: 2 payment(s) saved, 1,500.00 of 1,500.00 rent allocated, balance -500.00
 ```
 
-In the naive case the allocation check (a deferred constraint trigger) saved the data: by the time B committed, A had already committed, so the check saw 2,000 allocated against 1,500 and rejected B. But a real payment was lost along with it, and if both had committed at exactly the same instant neither check would have seen the other's row. The lock in `record_payment` is the actual fix: B waits for A, then sees 500 open, applies 500 and keeps 500 as credit.
+In the naive case my allocation check (a deferred constraint trigger) saved the data. By the time B committed, A had already committed, so the check saw 2,000 allocated against 1,500 and rejected B. But a real payment was lost with it, and if both had committed at exactly the same moment neither check would have seen the other's row. The real fix is the lock in `record_payment`. B waits for A, then sees 500 open, applies 500 and keeps 500 as credit.
 
 ### Query plans on a bigger portfolio
 
-`scripts/perf.py` builds about 3,000 units with 22 months of history, then runs each query with and without its index (the index is dropped inside a transaction that is rolled back). Best of three runs on my machine:
+`scripts/perf.py` builds about 3,000 units with 22 months of history. Then it runs each query with and without its index (the index is dropped inside a transaction that is rolled back). Best of three runs on my machine:
 
 ```text
 2,977 units, 2,776 leases, 72,109 charges, 61,378 payments, 83,444 allocations,
@@ -349,7 +349,7 @@ In the naive case the allocation check (a deferred constraint trigger) saved the
   all time:       57.32 ms, partitions read: 22
 ```
 
-The second one matters most. `allocate()` runs that query on every payment, and without an index on `allocations(charge_id)` each charge in the lease scans the whole allocations table. Postgres doesn't index foreign keys automatically, which is easy to forget.
+The second one matters the most. `allocate()` runs that query on every payment, and without an index on `allocations(charge_id)` each charge of the lease scans the whole allocations table. Postgres doesn't index foreign keys automatically, and that is easy to forget.
 
 ## How it's put together
 
@@ -371,27 +371,27 @@ tests/                12 tests against a real PostgreSQL database
 
 ## Decisions
 
-- **Rules in the database, not the app.** A balance check in Python only protects the Python path. A deferred constraint trigger protects every path, including a Power BI service account or a manual fix at 11 pm.
-- **Append-only money tables.** Correcting a payment by editing it destroys the evidence of what happened. A reversing entry keeps both, and the audit trail shows who did it.
-- **The sub-ledger has to tie to the GL.** The aging report is computed from charges and allocations, the GL from journal lines. They're built separately on purpose, so `reconcile` comparing them actually proves something.
-- **Lock the lease, not the table.** `select ... for update` on one lease row serializes payments for that tenant only. Everyone else keeps working.
-- **Plain SQL migrations.** No ORM. Each file runs in a transaction and is recorded with its SHA-256, so the database can always say exactly which version of each file built it.
-- **One entry per charge.** Simpler to read and to reverse than batching a whole month into one entry, at the cost of more rows.
+- I put the rules in the database and not the app. A balance check in Python only protects the Python path. A deferred constraint trigger protects every path, including a Power BI service account or a manual fix at 11 pm.
+- The money tables are append-only. Fixing a payment by editing it destroys the record of what happened. A reversing entry keeps both, and the audit trail shows who did it.
+- The sub-ledger has to match the GL. The aging report is built from charges and allocations and the GL from journal lines. I kept them separate on purpose, so when `reconcile` compares them it really proves something.
+- I lock the lease, not the table. `select ... for update` on one lease row makes payments for that tenant wait in line, and everyone else keeps working.
+- Migrations are plain SQL with no ORM. Each file runs in a transaction and is saved with its SHA-256, so the database can always say exactly which version of each file built it.
+- There is one journal entry per charge. It is simpler to read and to reverse than one entry for the whole month, but it makes more rows.
 
 ## What I learned
 
-- **A constraint that spans rows needs to run at commit.** "Debits equal credits" can't be a CHECK, because the first line of an entry is always unbalanced on its own. A deferred constraint trigger waits until the whole entry is there.
-- **Exclusion constraints solve problems unique indexes can't.** Overlapping date ranges looked like something I'd have to check in code. One line with `btree_gist` and the database refuses it, even with two sessions inserting at once.
-- **A check is not a lock.** My allocation check caught the race in the demo, but only because the timing worked out. I had to understand why it could still miss, and that the real fix was making the second payment wait.
-- **Row-level security has edges.** Views run as their owner by default, so a plain view would show a manager every property; `security_invoker` fixes that. Materialized views ignore RLS entirely, so the rent roll isn't granted to managers. And my aging function first read the reversal date from the journal, which managers can't see, so it failed for them until I stored the date on the payment.
-- **Postgres doesn't index foreign keys for you.** The allocations lookup went from 73 ms to 0.12 ms with one index, and it runs on every payment.
-- **Partitioning is mostly about the queries you don't run.** The October trial balance reads one partition out of 22. The catch is that every partition needs to exist before a row arrives, so `post_entry()` creates the month if it's missing.
-- **Order matters in batch jobs.** Reading a tenant statement end to end showed a late fee dated a month late. In the sample data the September bounce was being processed after that month's late fee run, so the fee only appeared in October. The tests passed; the statement looked wrong.
-- **Reconciliation is a good test.** The aging report and the GL are built from different tables, so comparing them lease by lease checks the whole flow at once. It runs in CI and in the demo.
+- A rule that spans several rows has to run at commit. "Debits equal credits" can't be a CHECK, because the first line of an entry is always unbalanced on its own. A deferred constraint trigger waits until the whole entry is there.
+- Exclusion constraints solve problems a unique index can't. I thought overlapping date ranges would need checking in code. With one line using `btree_gist` the database refuses it, even with two sessions inserting at the same time.
+- I learned that a check is not a lock. My allocation check caught the race in the demo, but only because the timing worked out. I had to understand why it could still miss, and the real fix was making the second payment wait.
+- Row-level security has edges. Views run as their owner by default, so a plain view would show a manager every property, and `security_invoker` fixes that. Materialized views ignore RLS, so the rent roll is not granted to managers. My aging function also read the reversal date from the journal first, which managers can't see, so it failed for them until I saved the date on the payment.
+- Postgres doesn't index foreign keys for you. The allocations lookup went from 73 ms to 0.12 ms with one index, and it runs on every payment.
+- I think partitioning is mostly about the data you don't read. The October trial balance reads one partition out of 22. The catch is that the partition has to exist before a row comes in, so `post_entry()` creates the month if it is missing.
+- Order matters in batch jobs. When I read a tenant statement end to end, a late fee showed up a month late. In the sample data the September bounce was processed after that month's late fee run, so the fee only came in October. The tests passed but the statement looked wrong.
+- Reconciliation is a good test. The aging report and the GL come from different tables, so comparing them lease by lease checks the whole flow at once. It runs in CI and in the demo.
 
 ## Limitations
 
-- One currency, no taxes, and a single late fee rule for every lease.
-- Payments are matched to a lease by the person entering them. A real system would import bank files and match them.
-- Partitions are created on demand; a production setup would create them ahead of time and detach old ones for archiving.
-- The managers in the demo are database roles used with `set role`. In practice they'd be login roles mapped from the company's directory.
+- One currency, no taxes, and the same late fee rule for every lease.
+- The person entering a payment picks the lease. A real system would import bank files and match them.
+- Partitions are created when needed. In production they would be created ahead of time, and old ones detached for archiving.
+- The managers in the demo are database roles used with `set role`. In a real company they would be login roles from the company directory.
